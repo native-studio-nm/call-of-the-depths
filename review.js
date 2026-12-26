@@ -1,6 +1,6 @@
 const ORIGIN='https://native-studio-nm.github.io';
-const APK_URL=ORIGIN+'/call-of-the-depths/call-of-the-depths-v3.2.apk';
-const APK_BYTES=13291144;
+const APK_DIR=ORIGIN+'/call-of-the-depths/';
+const RELEASES={'3.2':['call-of-the-depths-v3.2.apk',13291144,'985ee82fd2540a5490ad24e923a9477cbb6eeb86f67dd1a2718c9843e272c70d'],'3.3':['call-of-the-depths-v3.3.apk',13323912,'e93dad91d6bfe52ff57bc3938a9550d16aa5f40b0bb8f3c1a2f0d52fa38b4d23']};
 const common={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Access-Control-Allow-Origin':ORIGIN,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'authorization, content-type','Access-Control-Expose-Headers':'x-apk-bytes','Vary':'Origin','X-Content-Type-Options':'nosniff'};
 const j=(status,value)=>Response.json(value,{status,headers:common});
 const FROM='FROM feedback';
@@ -15,11 +15,16 @@ async function serve(req,env){
  if(!token)return j(403,{error:'download_required'});
  const hash=await key(token), db=env.REVIEWS;
  if(url.pathname==='/apk'&&req.method==='GET'){
-  const src=await fetch(APK_URL,{redirect:'error',headers:{Accept:'application/vnd.android.package-archive'}});
+  const release=url.searchParams.get('release')??'3.2';
+  if(!Object.hasOwn(RELEASES,release))return j(404,{error:'unknown_release'});
+  const [name,size,checksum]=RELEASES[release];
+  const src=await fetch(APK_DIR+name,{redirect:'error',headers:{Accept:'application/vnd.android.package-archive'}});
   if(src.status!==200||!src.body||!/^application\/(vnd\.android\.package-archive|octet-stream)\b/i.test(src.headers.get('content-type')||''))return j(502,{error:'app_unavailable'});
+  const digest=new crypto.DigestStream('SHA-256'), writer=digest.getWriter();
+  const result=digest.digest.then(bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join(''),()=>null);
   let total=0;
-  const stream=src.body.pipeThrough(new TransformStream({transform(chunk,c){total+=chunk.byteLength;if(total>APK_BYTES)throw Error('length');c.enqueue(chunk);},async flush(){if(total!==APK_BYTES)throw Error('length');await db.prepare('INSERT INTO feedback (receipt,downloaded_at) VALUES (?,?) ON CONFLICT(receipt) DO NOTHING').bind(hash,Date.now()).run();}}));
-  return new Response(stream,{headers:{...common,'Content-Type':'application/vnd.android.package-archive','X-APK-Bytes':String(APK_BYTES),'Content-Disposition':'attachment; filename="call-of-the-depths-v3.2.apk"'}});
+  const stream=src.body.pipeThrough(new TransformStream({async transform(chunk,c){total+=chunk.byteLength;if(total>size){await writer.abort();throw Error('length');}await writer.write(chunk);c.enqueue(chunk);},async flush(){await writer.close();if(total!==size||await result!==checksum)throw Error('integrity');await db.prepare('INSERT INTO feedback (receipt,downloaded_at) VALUES (?,?) ON CONFLICT(receipt) DO NOTHING').bind(hash,Date.now()).run();}}));
+  return new Response(stream,{headers:{...common,'Content-Type':'application/vnd.android.package-archive','X-APK-Bytes':String(size),'Content-Disposition':'attachment; filename="'+name+'"'}});
  }
  if(url.pathname!=='/reviews')return j(404,{error:'not_found'});
  const mine=await db.prepare('SELECT stars, comment, updated_at '+FROM+' WHERE receipt=?').bind(hash).first();
